@@ -22,6 +22,7 @@ class ContentIdMetadataTest {
         val sender = AnalyticsEventSender("https://sink.test/") { _, body ->
             synchronized(bodies) { bodies += body }
             done.countDown()
+            null // no init response body needed for metadata capture
         }
         send(sender)
         assertTrue(done.await(5, TimeUnit.SECONDS))

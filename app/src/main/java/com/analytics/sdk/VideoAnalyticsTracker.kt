@@ -56,6 +56,11 @@ class VideoAnalyticsTracker private constructor(
     private val seekTracker = SeekEventTracker()
     private val stoppedOnce = StoppedOnce()
 
+    // EPAS 0.8.0 QoS stats for this session (dropped/total frames, live latency). A fresh instance
+    // per tracker already resets the totals for the new session; the sender only puts these fields
+    // on the wire when the eventsink advertised epasVersion >= 0.8.0.
+    private val qos = QoSTracker()
+
     // SGAI ad tracking state
     private var playerViewContainer: ViewGroup? = null
     private var adExtractor: SGAIAdTrackingUrlsExtractor? = SGAIAdTrackingUrlsExtractor()
@@ -76,7 +81,7 @@ class VideoAnalyticsTracker private constructor(
 
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
-            eventSender.sendHeartbeatEvent(player.currentPosition, normalizedDuration())
+            eventSender.sendHeartbeatEvent(player.currentPosition, normalizedDuration(), buildQoSPayload())
             heartbeatHandler.postDelayed(this, config.heartbeatIntervalMs)
         }
     }
@@ -88,6 +93,31 @@ class VideoAnalyticsTracker private constructor(
      * than forwarding the raw sentinel. See [DurationNormalizer].
      */
     private fun normalizedDuration(): Long = DurationNormalizer.normalizeDuration(player.duration)
+
+    /**
+     * Build the EPAS 0.8.0 QoS payload for a heartbeat: cumulative `droppedFrames`, the
+     * non-decreasing `totalFrames` (omitted when the decoder counters are unavailable), and
+     * `liveLatencyMs` for live content (omitted for VOD or when unknown). Each field is omitted when
+     * it cannot be measured — never sent as 0/-1. The sender attaches this payload only when the
+     * eventsink advertised epasVersion >= 0.8.0, so building it unconditionally here is safe.
+     */
+    private fun buildQoSPayload(): JSONObject = JSONObject().apply {
+        put("droppedFrames", qos.droppedFrames())
+        qos.totalFrames(renderedFrameCount())?.let { put("totalFrames", it) }
+        QoSTracker.liveLatencyMs(player.isCurrentMediaItemLive, player.currentLiveOffset)
+            ?.let { put("liveLatencyMs", it) }
+    }
+
+    /**
+     * `renderedOutputBufferCount` from the player's current video decoder counters, or null when the
+     * counters are unavailable (so `totalFrames` is omitted). `ensureUpdated()` flushes any pending
+     * counts before the read.
+     */
+    private fun renderedFrameCount(): Int? {
+        val counters = player.videoDecoderCounters ?: return null
+        counters.ensureUpdated()
+        return counters.renderedOutputBufferCount
+    }
 
     private val adProgressRunnable = object : Runnable {
         override fun run() {
@@ -328,6 +358,15 @@ class VideoAnalyticsTracker private constructor(
         })
 
         player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onDroppedVideoFrames(
+                eventTime: AnalyticsListener.EventTime,
+                droppedFrames: Int,
+                elapsedMs: Long
+            ) {
+                // Cumulative over the session; reported as EPAS 0.8.0 `droppedFrames`.
+                qos.addDroppedFrames(droppedFrames)
+            }
+
             override fun onVideoInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
                 format: Format,
@@ -742,7 +781,9 @@ class VideoAnalyticsTracker private constructor(
         eventSender.sendStoppedEvent(
             player.currentPosition,
             normalizedDuration(),
-            reason.value
+            reason.value,
+            qos.droppedFrames(),
+            qos.totalFrames(renderedFrameCount())
         )
     }
 

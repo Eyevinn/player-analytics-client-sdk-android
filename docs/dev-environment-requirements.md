@@ -76,7 +76,7 @@ undocumented and is a common contributor pitfall — see Section 3.
   `app/build.gradle` applies `alias(libs.plugins.androidLibrary)` (`com.android.library`) with
   `namespace 'eyevinn.com.client.sdk.android'` and publishes via `maven-publish` to JitPack
   (`groupId = 'com.github.Eyevinn'`, `artifactId = 'player-analytics-client-sdk-android'`,
-  `version = '1.0.0'`). Its manifest declares only the `INTERNET` permission.
+  `version = '1.1.0'`). Its manifest declares only the `INTERNET` permission.
 - `:sample` is the runnable sample app (`com.android.application`, not published): the launcher
   activity and player screens under `sample/src/main/java/com/analytics/sampleplayer/`
   (`SGAIPlayerActivity.kt`, `SimplePlayerActivity.kt`, `sgai/ui/SGAIVideoPlayerScreen.kt`), the
