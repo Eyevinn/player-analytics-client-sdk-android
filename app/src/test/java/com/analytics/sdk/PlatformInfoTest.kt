@@ -31,6 +31,7 @@ class PlatformInfoTest {
         val sender = AnalyticsEventSender("https://sink.test/") { _, body ->
             payload = JSONObject(body).getJSONObject("payload")
             done.countDown()
+            null // no init response body needed for metadata capture
         }
 
         sender.sendMetadataEvent(
@@ -55,6 +56,7 @@ class PlatformInfoTest {
         val sender = AnalyticsEventSender("https://sink.test/") { _, body ->
             payload = JSONObject(body).getJSONObject("payload")
             done.countDown()
+            null // no init response body needed for metadata capture
         }
 
         sender.sendMetadataEvent(
