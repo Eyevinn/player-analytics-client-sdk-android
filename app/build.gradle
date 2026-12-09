@@ -48,7 +48,7 @@ afterEvaluate {
                 from components.release  // This works for libraries
                 groupId = 'com.github.Eyevinn'
                 artifactId = 'player-analytics-client-sdk-android'
-                version = '1.0.0'
+                version = '1.1.0'
             }
         }
     }

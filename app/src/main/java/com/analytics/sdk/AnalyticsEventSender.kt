@@ -15,12 +15,18 @@ import java.util.concurrent.Executors
  */
 class AnalyticsEventSender internal constructor(
     private val eventSinkUrl: String,
-    private val transport: (url: String, body: String) -> Unit
+    private val transport: (url: String, body: String) -> String?
 ) {
     constructor(eventSinkUrl: String = DEFAULT_EVENT_SINK_URL) : this(eventSinkUrl, ::postJson)
 
     private val sessionId: String = UUID.randomUUID().toString()
     private val TAG = "AnalyticsEventSender"
+
+    // EPAS 0.8.0 QoS gate. Set from the `init` response's `epasVersion` (see [sendToEventSink]):
+    // true only when the eventsink advertised >= 0.8.0. Written and read solely on the single
+    // [sendQueue] thread, after `init` and before any later event, so no synchronisation is needed
+    // and a pre-0.8.0 sink keeps getting byte-identical heartbeat/stopped events.
+    private var sendsQoS: Boolean = false
 
     // Events are posted one at a time, in the order they were sent, so the eventsink receives a
     // session's events in sequence (init first, buffered before loaded before playing). One thread
@@ -33,20 +39,25 @@ class AnalyticsEventSender internal constructor(
         const val DEFAULT_EVENT_SINK_URL: String = "https://default.url"
         private const val TIMEOUT_MS = 10_000
 
-        private fun postJson(url: String, body: String) {
-            (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
-                outputStream.use { os -> os.write(body.toByteArray(Charsets.UTF_8)) }
-                val responseCode = this.responseCode
+        private fun postJson(url: String, body: String): String? {
+            val connection = URL(url).openConnection() as HttpURLConnection
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.connectTimeout = TIMEOUT_MS
+            connection.readTimeout = TIMEOUT_MS
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.setRequestProperty("Accept", "application/json")
+            try {
+                connection.outputStream.use { os -> os.write(body.toByteArray(Charsets.UTF_8)) }
+                val responseCode = connection.responseCode
                 if (responseCode !in 200..299) {
                     Log.w("AnalyticsEventSender", "Event sink returned error code: $responseCode")
                 }
-                disconnect()
+                // Returned so the caller can read the init response's `epasVersion` (QoS gate).
+                val stream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
+                return stream?.use { it.readBytes().toString(Charsets.UTF_8) }
+            } finally {
+                connection.disconnect()
             }
         }
     }
@@ -114,10 +125,17 @@ class AnalyticsEventSender internal constructor(
     }
 
     /**
-     * Send heartbeat event indicating ongoing playback
+     * Send heartbeat event indicating ongoing playback.
+     *
+     * [qosPayload] carries the optional EPAS 0.8.0 QoS fields (`droppedFrames`, `totalFrames`,
+     * `liveLatencyMs`). It is attached only when the eventsink advertised `epasVersion` >= 0.8.0
+     * (see the init gate) and is non-empty; otherwise the heartbeat is byte-identical to a
+     * pre-0.8.0 heartbeat. The gate is evaluated on the send thread, after `init`.
      */
-    fun sendHeartbeatEvent(playhead: Long, duration: Long) {
-        sendEvent(AnalyticsEventType.HEARTBEAT, System.currentTimeMillis(), playhead, duration)
+    fun sendHeartbeatEvent(playhead: Long, duration: Long, qosPayload: JSONObject? = null) {
+        sendGatedEvent(AnalyticsEventType.HEARTBEAT, System.currentTimeMillis(), playhead, duration) { qosOpen ->
+            if (qosOpen) qosPayload?.takeIf { it.length() > 0 } else null
+        }
     }
 
     /**
@@ -200,14 +218,30 @@ class AnalyticsEventSender internal constructor(
     }
 
     /**
-     * Send event when playback stops
+     * Send event when playback stops.
+     *
+     * [reason] is always sent. [droppedFrames] and [totalFrames] are the optional EPAS 0.8.0 QoS
+     * fields; each is added next to `reason` only when known (non-null) and the eventsink advertised
+     * `epasVersion` >= 0.8.0. There is no live-latency field on `stopped`. When the gate is closed
+     * the payload is byte-identical to a pre-0.8.0 `stopped` (just `reason`).
      */
     @Throws(JSONException::class)
-    fun sendStoppedEvent(playhead: Long, duration: Long, reason: String?) {
-        val payload = JSONObject().apply {
-            put("reason", reason)
+    fun sendStoppedEvent(
+        playhead: Long,
+        duration: Long,
+        reason: String?,
+        droppedFrames: Long? = null,
+        totalFrames: Long? = null
+    ) {
+        sendGatedEvent(AnalyticsEventType.STOPPED, System.currentTimeMillis(), playhead, duration) { qosOpen ->
+            JSONObject().apply {
+                put("reason", reason)
+                if (qosOpen) {
+                    droppedFrames?.let { put("droppedFrames", it) }
+                    totalFrames?.let { put("totalFrames", it) }
+                }
+            }
         }
-        sendEvent(AnalyticsEventType.STOPPED, System.currentTimeMillis(), playhead, duration, payload)
     }
 
     /**
@@ -231,11 +265,50 @@ class AnalyticsEventSender internal constructor(
 
     private fun sendToEventSink(eventJson: JSONObject) {
         val body = eventJson.toString()
+        val isInit = eventJson.optString("event") == AnalyticsEventType.INIT.value
         sendQueue.execute {
             try {
-                transport(eventSinkUrl, body)
+                val response = transport(eventSinkUrl, body)
+                // The eventsink advertises the spec version it accepts in the init response; that
+                // opens the QoS gate for the rest of the session. Runs before any heartbeat/stopped
+                // because [sendQueue] is single-threaded and init is enqueued first.
+                if (isInit) {
+                    sendsQoS = EpasVersion.supportsQoS(response)
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send event to sink", e)
+            }
+        }
+    }
+
+    /**
+     * Assemble and POST an event whose payload depends on the EPAS 0.8.0 QoS gate. [buildPayload]
+     * runs on the send thread — after `init` has set [sendsQoS] — and receives the gate state,
+     * returning the payload to attach (or null for no payload). This keeps the gate decision ordered
+     * after the init response rather than racing it on the caller's thread.
+     */
+    private fun sendGatedEvent(
+        eventType: AnalyticsEventType,
+        timestamp: Long,
+        playhead: Long,
+        duration: Long,
+        buildPayload: (qosOpen: Boolean) -> JSONObject?
+    ) {
+        sendQueue.execute {
+            try {
+                val payload = buildPayload(sendsQoS)
+                val eventJson = JSONObject().apply {
+                    put("event", eventType.value)
+                    put("sessionId", sessionId)
+                    put("timestamp", timestamp)
+                    put("playhead", playhead)
+                    put("duration", duration)
+                    payload?.let { put("payload", it) }
+                }
+                Log.d(TAG, "Sending event: $eventJson")
+                transport(eventSinkUrl, eventJson.toString())
+            } catch (e: Exception) {
+                Log.e(TAG, "Error sending event", e)
             }
         }
     }

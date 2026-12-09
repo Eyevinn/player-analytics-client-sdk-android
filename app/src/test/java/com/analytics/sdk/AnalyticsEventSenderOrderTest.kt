@@ -18,6 +18,7 @@ class AnalyticsEventSenderOrderTest {
             if (event == "init") Thread.sleep(300) // a slow init must still arrive first
             received += event
             done.countDown()
+            null // transport returns the (unused here) response body
         }
 
         sender.sendInitEvent(0L)

@@ -183,6 +183,23 @@ The SDK automatically tracks and sends the following events:
 | `error` | An error occurs | When playback encounters an error |
 | `heartbeat` | Regular heartbeat | At configured interval during playback |
 
+### Quality-of-service fields (EPAS 0.8.0)
+
+When the eventsink advertises `epasVersion` >= `0.8.0` in its `init` response, `heartbeat` and
+`stopped` gain the following optional payload fields:
+
+| Field | Event(s) | Meaning |
+|-------|----------|---------|
+| `droppedFrames` | `heartbeat`, `stopped` | Cumulative video frames dropped this session (never decreases). |
+| `totalFrames` | `heartbeat`, `stopped` | Cumulative video frames decoded this session (dropped included). Omitted when the player cannot report it. |
+| `liveLatencyMs` | `heartbeat` | Live content only: milliseconds behind the live edge. Omitted for VOD or when unknown. |
+
+The SDK reads the eventsink's advertised version from the `init` response and only sends these
+fields when it is `0.8.0` or newer. Against an older sink (or one that does not advertise
+`epasVersion`), `heartbeat` and `stopped` are sent unchanged, so the SDK stays compatible with
+pre-0.8.0 eventsinks. A field is always omitted when it cannot be measured — it is never sent as
+`0`, `-1` or `null`. `stopped` keeps its required `reason` and never carries `liveLatencyMs`.
+
 ## Lifecycle Management
 
 To ensure proper resource management, follow these lifecycle patterns:

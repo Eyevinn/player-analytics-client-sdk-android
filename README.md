@@ -168,6 +168,22 @@ fun VideoPlayerScreen() {
 - **Quality Metrics**: Video resolution, audio quality changes
 - **Heartbeat**: Periodic tracking events (configurable interval)
 
+### Quality-of-service fields (EPAS 0.8.0)
+
+When the eventsink advertises `epasVersion` >= `0.8.0` in its `init` response, the SDK adds
+quality-of-service fields to the `heartbeat` and `stopped` events:
+
+| Field | Event(s) | Meaning |
+|-------|----------|---------|
+| `droppedFrames` | `heartbeat`, `stopped` | Cumulative video frames dropped this session (never decreases). |
+| `totalFrames` | `heartbeat`, `stopped` | Cumulative video frames decoded this session (dropped included). Omitted when the player cannot report it. |
+| `liveLatencyMs` | `heartbeat` | For live content only: milliseconds behind the live edge. Omitted for VOD or when unknown. |
+
+These fields are additive and **gated on the eventsink's advertised version**: against an
+eventsink on EPAS 0.7.0 (or any sink that does not advertise `epasVersion`), the SDK sends
+`heartbeat` and `stopped` exactly as before — no QoS fields — so it is safe against older sinks.
+Each field is omitted whenever it cannot be measured (never sent as `0`, `-1` or `null`).
+
 ---
 
 ## Section 2: SGAI Ad Tracking + Video Analytics
