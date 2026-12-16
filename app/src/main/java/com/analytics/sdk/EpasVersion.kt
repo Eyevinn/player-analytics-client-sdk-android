@@ -6,7 +6,8 @@ import org.json.JSONObject
 /**
  * Reads the eventsink's advertised EPAS version from an `init` response and decides whether this
  * session may send the EPAS 0.8.0 QoS fields (heartbeat/stopped `droppedFrames`, `totalFrames`
- * and heartbeat `liveLatencyMs`).
+ * and heartbeat `liveLatencyMs`) and the EPAS 0.9.0 `audio_track_changed` / `text_track_changed`
+ * events.
  *
  * The web and Swift SDKs gate the same fields the same way — a semantic-version compare of the
  * init response's `epasVersion` against `0.8.0`. A missing, unparseable or older `epasVersion`
@@ -20,6 +21,9 @@ internal object EpasVersion {
     // First EPAS version whose eventsink accepts the heartbeat/stopped QoS fields.
     private val QOS_MINIMUM = intArrayOf(0, 8, 0)
 
+    // First EPAS version whose eventsink accepts the audio_track_changed / text_track_changed events.
+    private val TRACKS_MINIMUM = intArrayOf(0, 9, 0)
+
     /**
      * True when [initResponseBody] is JSON advertising an `epasVersion` >= 0.8.0. Missing,
      * unparseable or older versions return false.
@@ -27,6 +31,16 @@ internal object EpasVersion {
     fun supportsQoS(initResponseBody: String?): Boolean {
         val version = parse(initResponseBody) ?: return false
         return compare(version, QOS_MINIMUM) >= 0
+    }
+
+    /**
+     * True when [initResponseBody] is JSON advertising an `epasVersion` >= 0.9.0. Missing,
+     * unparseable or older versions return false, so a pre-0.9.0 eventsink never receives the
+     * track-changed events.
+     */
+    fun supportsTracks(initResponseBody: String?): Boolean {
+        val version = parse(initResponseBody) ?: return false
+        return compare(version, TRACKS_MINIMUM) >= 0
     }
 
     /**

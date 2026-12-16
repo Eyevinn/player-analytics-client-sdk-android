@@ -28,6 +28,18 @@ class AnalyticsEventSender internal constructor(
     // and a pre-0.8.0 sink keeps getting byte-identical heartbeat/stopped events.
     private var sendsQoS: Boolean = false
 
+    // EPAS 0.9.0 track-changed gate. Set from the `init` response's `epasVersion` alongside
+    // [sendsQoS]: true only when the eventsink advertised >= 0.9.0. Written and read solely on the
+    // single [sendQueue] thread, so a pre-0.9.0 sink never receives audio_track_changed /
+    // text_track_changed.
+    private var sendsTracks: Boolean = false
+
+    // Last track-changed payload sent per type, as its JSON string, for de-duplication.
+    // `onTracksChanged` fires on every timeline/period change, so only a payload that differs from
+    // the last one sent for that type goes on the wire. Touched solely on the [sendQueue] thread.
+    private var lastAudioTrackPayload: String? = null
+    private var lastTextTrackPayload: String? = null
+
     // Events are posted one at a time, in the order they were sent, so the eventsink receives a
     // session's events in sequence (init first, buffered before loaded before playing). One thread
     // per event let them arrive in any order (#19).
@@ -218,6 +230,65 @@ class AnalyticsEventSender internal constructor(
     }
 
     /**
+     * Send an EPAS 0.9.0 `audio_track_changed` event. [payload] is built by the caller (see
+     * [TrackSelectionReader]) and carries `enabled` plus only the known optional fields. It is put
+     * on the wire only when the eventsink advertised `epasVersion` >= 0.9.0 (the init gate) and the
+     * selected audio track differs from the one last reported this session; otherwise this is a
+     * no-op, so a pre-0.9.0 sink stays byte-identical.
+     */
+    fun sendAudioTrackChangedEvent(playhead: Long, duration: Long, payload: JSONObject) {
+        sendTrackChangedEvent(AnalyticsEventType.AUDIO_TRACK_CHANGED, playhead, duration, payload)
+    }
+
+    /**
+     * Send an EPAS 0.9.0 `text_track_changed` event. Same gate and per-type de-duplication as
+     * [sendAudioTrackChangedEvent]; [payload] carries `enabled` plus only the known optional fields.
+     */
+    fun sendTextTrackChangedEvent(playhead: Long, duration: Long, payload: JSONObject) {
+        sendTrackChangedEvent(AnalyticsEventType.TEXT_TRACK_CHANGED, playhead, duration, payload)
+    }
+
+    /**
+     * Assemble and POST a track-changed event on the send thread, honouring the EPAS 0.9.0 gate and
+     * de-duplicating against the last payload sent for the same type. The gate and the last-payload
+     * state are read/written only here (on the single [sendQueue] thread), after `init` has set
+     * [sendsTracks]. [timestamp] is captured now so it reflects when the change occurred.
+     */
+    private fun sendTrackChangedEvent(
+        eventType: AnalyticsEventType,
+        playhead: Long,
+        duration: Long,
+        payload: JSONObject
+    ) {
+        val timestamp = System.currentTimeMillis()
+        val body = payload.toString()
+        val isAudio = eventType == AnalyticsEventType.AUDIO_TRACK_CHANGED
+        sendQueue.execute {
+            try {
+                // Gate closed (pre-0.9.0 sink, or missing/old epasVersion): send nothing.
+                if (!sendsTracks) return@execute
+                // Unchanged selection since the last event of this type: nothing to report.
+                val last = if (isAudio) lastAudioTrackPayload else lastTextTrackPayload
+                if (body == last) return@execute
+                if (isAudio) lastAudioTrackPayload = body else lastTextTrackPayload = body
+
+                val eventJson = JSONObject().apply {
+                    put("event", eventType.value)
+                    put("sessionId", sessionId)
+                    put("timestamp", timestamp)
+                    put("playhead", playhead)
+                    put("duration", duration)
+                    put("payload", payload)
+                }
+                Log.d(TAG, "Sending event: $eventJson")
+                transport(eventSinkUrl, eventJson.toString())
+            } catch (e: Exception) {
+                Log.e(TAG, "Error sending event", e)
+            }
+        }
+    }
+
+    /**
      * Send event when playback stops.
      *
      * [reason] is always sent. [droppedFrames] and [totalFrames] are the optional EPAS 0.8.0 QoS
@@ -274,6 +345,7 @@ class AnalyticsEventSender internal constructor(
                 // because [sendQueue] is single-threaded and init is enqueued first.
                 if (isInit) {
                     sendsQoS = EpasVersion.supportsQoS(response)
+                    sendsTracks = EpasVersion.supportsTracks(response)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send event to sink", e)

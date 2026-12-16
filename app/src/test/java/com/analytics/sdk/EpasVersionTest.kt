@@ -40,4 +40,29 @@ class EpasVersionTest {
         assertEquals(true, EpasVersion.supportsQoS("""{"epasVersion":"0.8.0-rc.1"}"""))
         assertEquals(true, EpasVersion.supportsQoS("""{"epasVersion":"0.8.0+build.5"}"""))
     }
+
+    @Test
+    fun `0_9_0 and newer open the tracks gate`() {
+        assertEquals(true, EpasVersion.supportsTracks("""{"epasVersion":"0.9.0"}"""))
+        assertEquals(true, EpasVersion.supportsTracks("""{"epasVersion":"0.9.1"}"""))
+        assertEquals(true, EpasVersion.supportsTracks("""{"epasVersion":"1.0.0"}"""))
+        assertEquals(true, EpasVersion.supportsTracks("""{"epasVersion":"0.9.0-rc.1"}"""))
+    }
+
+    @Test
+    fun `older versions keep the tracks gate closed`() {
+        // 0.8.x opened the QoS gate but is still below the 0.9.0 tracks gate.
+        assertEquals(false, EpasVersion.supportsTracks("""{"epasVersion":"0.8.0"}"""))
+        assertEquals(false, EpasVersion.supportsTracks("""{"epasVersion":"0.8.2"}"""))
+        assertEquals(false, EpasVersion.supportsTracks("""{"epasVersion":"0.7.0"}"""))
+    }
+
+    @Test
+    fun `missing, non-JSON or malformed versions keep the tracks gate closed`() {
+        assertEquals(false, EpasVersion.supportsTracks(null))
+        assertEquals(false, EpasVersion.supportsTracks(""))
+        assertEquals(false, EpasVersion.supportsTracks("not json at all"))
+        assertEquals(false, EpasVersion.supportsTracks("""{"other":"0.9.0"}"""))
+        assertEquals(false, EpasVersion.supportsTracks("""{"epasVersion":"abc"}"""))
+    }
 }

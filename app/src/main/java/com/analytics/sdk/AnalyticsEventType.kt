@@ -16,6 +16,8 @@ enum class AnalyticsEventType(val value: String) {
     SEEKING("seeking"),
     SEEKED("seeked"),
     BITRATE_CHANGED("bitrate_changed"),
+    AUDIO_TRACK_CHANGED("audio_track_changed"),
+    TEXT_TRACK_CHANGED("text_track_changed"),
     STOPPED("stopped"),
     ERROR("error")
 }
