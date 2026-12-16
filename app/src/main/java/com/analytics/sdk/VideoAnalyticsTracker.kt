@@ -17,6 +17,7 @@ import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
@@ -249,6 +250,20 @@ class VideoAnalyticsTracker private constructor(
                         )
                     )
                 }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                // EPAS 0.9.0 audio_track_changed / text_track_changed. onTracksChanged fires on
+                // every timeline/period change, including inserted ad periods; a change during an
+                // ad must not report a content track switch, so it is skipped. The sender de-dupes
+                // unchanged selections, so the first call after `loaded` sends both events (the
+                // initial selection) and later identical snapshots send nothing. The sender also
+                // gates on epasVersion >= 0.9.0, so building the payloads here is always safe.
+                if (player.isPlayingAd) return
+                val playhead = player.currentPosition
+                val duration = normalizedDuration()
+                eventSender.sendAudioTrackChangedEvent(playhead, duration, TrackSelectionReader.audioPayload(tracks))
+                eventSender.sendTextTrackChangedEvent(playhead, duration, TrackSelectionReader.textPayload(tracks))
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
